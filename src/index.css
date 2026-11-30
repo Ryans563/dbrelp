@@ -1,0 +1,22 @@
+@import "tailwindcss";
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+}
+
+/* React Flow dark overrides */
+.react-flow__controls-button {
+  background: #27272a !important;
+  border-bottom: 1px solid #3f3f46 !important;
+  fill: #d4d4d8 !important;
+}
+.react-flow__controls-button:hover {
+  background: #3f3f46 !important;
+}
+.react-flow__minimap {
+  background: #18181b !important;
+}
