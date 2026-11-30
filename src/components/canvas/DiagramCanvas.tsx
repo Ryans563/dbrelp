@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import {
   ReactFlow,
   Background,
@@ -11,8 +11,7 @@ import {
   type Connection,
   type Node,
   type Edge,
-  type OnNodesChange,
-  applyNodeChanges,
+  type NodeChange,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
@@ -50,10 +49,9 @@ export default function DiagramCanvas() {
     if (!project) return [];
     return project.tables.map((table) => ({
       id: table.id,
-      type: 'table',
+      type: 'table' as const,
       position: table.position,
       data: { table },
-      dragHandle: undefined,
     }));
   }, [project?.tables]);
 
@@ -62,44 +60,46 @@ export default function DiagramCanvas() {
     return project.relationships.map(relationshipToEdge);
   }, [project?.relationships]);
 
-  const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
+  const [nodes, setNodes, onNodesChangeBase] = useNodesState<TableNodeType>(initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
 
-  // Sync nodes when project tables change
-  useMemo(() => {
+  // Sync when project data changes
+  useEffect(() => {
     setNodes(initialNodes);
   }, [initialNodes, setNodes]);
 
-  useMemo(() => {
+  useEffect(() => {
     setEdges(initialEdges);
   }, [initialEdges, setEdges]);
 
-  const handleNodesChange: OnNodesChange = useCallback(
-    (changes) => {
-      onNodesChange(changes);
+  const onNodesChange = useCallback(
+    (changes: NodeChange<TableNodeType>[]) => {
+      onNodesChangeBase(changes);
 
-      // Persist position changes
       changes.forEach((change) => {
         if (change.type === 'position' && change.position && change.id) {
           setTablePosition(change.id, change.position);
         }
       });
     },
-    [onNodesChange, setTablePosition]
+    [onNodesChangeBase, setTablePosition]
   );
 
   const onConnect = useCallback(
     (connection: Connection) => {
-      if (!connection.source || !connection.target || !connection.sourceHandle || !connection.targetHandle) {
+      if (
+        !connection.source ||
+        !connection.target ||
+        !connection.sourceHandle ||
+        !connection.targetHandle
+      ) {
         return;
       }
 
-      // Extract column ids from handles: `${tableId}-${columnId}-source`
+      // Handle format: `${tableId}-${columnId}-source`
       const sourceParts = connection.sourceHandle.split('-');
       const targetParts = connection.targetHandle.split('-');
 
-      // handles are like: tableId-columnId-source
-      // We need a more robust way, but for now:
       const sourceColId = sourceParts.slice(1, -1).join('-');
       const targetColId = targetParts.slice(1, -1).join('-');
 
@@ -143,7 +143,7 @@ export default function DiagramCanvas() {
       <ReactFlow
         nodes={nodes}
         edges={edges}
-        onNodesChange={handleNodesChange}
+        onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onConnect={onConnect}
         onNodeClick={onNodeClick}
@@ -165,12 +165,10 @@ export default function DiagramCanvas() {
           color="#3f3f46"
           style={{ backgroundColor: '#18181b' }}
         />
-        <Controls
-          className="!bg-zinc-800 !border-zinc-700 !shadow-lg [&>button]:!bg-zinc-800 [&>button]:!border-zinc-700 [&>button]:!text-zinc-300 [&>button:hover]:!bg-zinc-700"
-        />
+        <Controls className="!bg-zinc-800 !border-zinc-700 !shadow-lg [&>button]:!bg-zinc-800 [&>button]:!border-zinc-700 [&>button]:!text-zinc-300 [&>button:hover]:!bg-zinc-700" />
         <MiniMap
           nodeColor={(node) => {
-            const t = (node.data as any)?.table;
+            const t = (node.data as { table?: { color?: string } })?.table;
             return t?.color || '#3b82f6';
           }}
           maskColor="rgba(0,0,0,0.6)"

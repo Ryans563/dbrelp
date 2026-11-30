@@ -2,7 +2,6 @@ import {
   Database,
   FilePlus,
   Upload,
-  Download,
   Save,
   Settings,
   FileCode,

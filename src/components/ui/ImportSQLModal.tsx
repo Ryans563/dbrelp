@@ -184,11 +184,6 @@ function basicSQLParser(sql: string, dialect: Dialect): ImportResult {
     .replace(/\/\*[\s\S]*?\*\//g, '') // remove block comments
     .replace(/--.*$/gm, ''); // remove line comments
 
-  // Split statements roughly
-  const statements = cleaned
-    .split(';')
-    .map((s) => s.trim())
-    .filter(Boolean);
 
   const createTableRegex =
     /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:"?(\w+)"?\.)?"?(\w+)"?)\s*\(([\s\S]+?)\)/gi;
