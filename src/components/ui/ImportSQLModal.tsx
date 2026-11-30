@@ -41,7 +41,6 @@ export default function ImportSQLModal({ open, onClose }: Props) {
     setWarnings([]);
 
     try {
-      // Basic parser for Stage 1 - will be replaced by proper AST parser in Stage 2
       const result = basicSQLParser(sql, dialect);
       setWarnings(result.warnings.map((w) => w.message));
 
@@ -64,7 +63,6 @@ export default function ImportSQLModal({ open, onClose }: Props) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
       <div className="bg-zinc-900 border border-zinc-700 rounded-xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-2xl">
-        {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-800">
           <div className="flex items-center gap-2">
             <FileCode className="w-5 h-5 text-blue-400" />
@@ -78,7 +76,6 @@ export default function ImportSQLModal({ open, onClose }: Props) {
           </button>
         </div>
 
-        {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           <div className="flex gap-3">
             <div className="flex-1">
@@ -147,12 +144,8 @@ export default function ImportSQLModal({ open, onClose }: Props) {
           )}
         </div>
 
-        {/* Footer */}
         <div className="flex justify-end gap-3 px-5 py-4 border-t border-zinc-800">
-          <button
-            onClick={onClose}
-            className="px-4 py-2 text-sm text-zinc-400 hover:text-white"
-          >
+          <button onClick={onClose} className="px-4 py-2 text-sm text-zinc-400 hover:text-white">
             Cancelar
           </button>
           <button
@@ -168,23 +161,17 @@ export default function ImportSQLModal({ open, onClose }: Props) {
   );
 }
 
-/**
- * Parser básico de Stage 1.
- * Na Etapa 2 será substituído por node-sql-parser + lógica específica para PostgreSQL/Supabase.
- * Já tenta extrair tabelas, colunas, PKs e FKs simples (incluindo ALTER TABLE).
- */
 function basicSQLParser(sql: string, dialect: Dialect): ImportResult {
   const warnings: { message: string }[] = [];
   const tables: Table[] = [];
   const relationships: Relationship[] = [];
-  const tableMap = new Map<string, Table>(); // name -> table
+  const tableMap = new Map<string, Table>(); // lowercase name -> table
 
-  // Normalize
   const cleaned = sql
-    .replace(/\/\*[\s\S]*?\*\//g, '') // remove block comments
-    .replace(/--.*$/gm, ''); // remove line comments
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/--.*$/gm, '');
 
-
+  // ========== 1. CREATE TABLE ==========
   const createTableRegex =
     /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:"?(\w+)"?\.)?"?(\w+)"?)\s*\(([\s\S]+?)\)/gi;
 
@@ -198,21 +185,28 @@ function basicSQLParser(sql: string, dialect: Dialect): ImportResult {
     const lines = body.split(/,(?![^(]*\))/).map((l) => l.trim()).filter(Boolean);
 
     for (const line of lines) {
-      // Skip constraint-only lines for now (handled later)
-      if (
-        /^(PRIMARY\s+KEY|FOREIGN\s+KEY|UNIQUE|CONSTRAINT|CHECK|INDEX)/i.test(line)
-      ) {
-        // Try to extract PK from table-level
+      if (/^(PRIMARY\s+KEY|FOREIGN\s+KEY|UNIQUE|CONSTRAINT|CHECK|INDEX|KEY\s)/i.test(line)) {
         const pkMatch = line.match(/PRIMARY\s+KEY\s*\(([^)]+)\)/i);
         if (pkMatch) {
           const pkCols = pkMatch[1].split(',').map((c) => c.replace(/["`]/g, '').trim());
-          // Will mark later
           (columns as any)._pendingPKs = pkCols;
+        }
+
+        // Inline FOREIGN KEY inside CREATE TABLE
+        const fkMatch = line.match(
+          /FOREIGN\s+KEY\s*\(\s*["`]?(\w+)["`]?\s*\)\s*REFERENCES\s+(?:["`]?(\w+)["`]?\.)?["`]?(\w+)["`]?\s*\(\s*["`]?(\w+)["`]?\s*\)/i
+        );
+        if (fkMatch) {
+          (columns as any)._pendingFKs = (columns as any)._pendingFKs || [];
+          (columns as any)._pendingFKs.push({
+            sourceCol: fkMatch[1],
+            targetTable: fkMatch[3],
+            targetCol: fkMatch[4],
+          });
         }
         continue;
       }
 
-      // Column definition: name type [constraints]
       const colMatch = line.match(
         /^["`]?(\w+)["`]?\s+([a-zA-Z0-9_]+)(?:\s*\(([^)]+)\))?/i
       );
@@ -222,15 +216,13 @@ function basicSQLParser(sql: string, dialect: Dialect): ImportResult {
       let colType = colMatch[2].toLowerCase();
       const lengthStr = colMatch[3];
 
-      const upperLine = line.toUpperCase();
-
       const col: Column = {
         id: uuidv4(),
         name: colName,
         type: colType,
         length: lengthStr ? parseInt(lengthStr.split(',')[0]) || null : null,
-        isPrimaryKey: /PRIMARY\s+KEY/i.test(line) || /PRIMARY KEY/.test(upperLine),
-        isForeignKey: false,
+        isPrimaryKey: /PRIMARY\s+KEY/i.test(line),
+        isForeignKey: /REFERENCES/i.test(line),
         isUnique: /UNIQUE/i.test(line),
         isNullable: !/NOT\s+NULL/i.test(line),
         isAutoIncrement:
@@ -238,20 +230,31 @@ function basicSQLParser(sql: string, dialect: Dialect): ImportResult {
         defaultValue: extractDefault(line),
       };
 
-      // SERIAL / BIGSERIAL convenience
       if (colType === 'serial' || colType === 'bigserial') {
         col.isAutoIncrement = true;
-        col.isPrimaryKey = col.isPrimaryKey || true;
+        col.isPrimaryKey = true;
         col.type = colType === 'serial' ? 'integer' : 'bigint';
+      }
+
+      // Capture inline REFERENCES on the column itself
+      const inlineRef = line.match(
+        /REFERENCES\s+(?:["`]?(\w+)["`]?\.)?["`]?(\w+)["`]?\s*\(\s*["`]?(\w+)["`]?\s*\)/i
+      );
+      if (inlineRef) {
+        col.isForeignKey = true;
+        (col as any)._ref = {
+          targetTable: inlineRef[2],
+          targetCol: inlineRef[3],
+        };
       }
 
       columns.push(col);
     }
 
     // Apply pending PKs
-    const pending = (columns as any)._pendingPKs as string[] | undefined;
-    if (pending) {
-      for (const pkName of pending) {
+    const pendingPKs = (columns as any)._pendingPKs as string[] | undefined;
+    if (pendingPKs) {
+      for (const pkName of pendingPKs) {
         const c = columns.find((col) => col.name === pkName);
         if (c) {
           c.isPrimaryKey = true;
@@ -266,7 +269,6 @@ function basicSQLParser(sql: string, dialect: Dialect): ImportResult {
       schema,
       columns,
       indexes: [],
-      color: undefined,
       position: { x: 0, y: 0 },
     };
 
@@ -275,50 +277,80 @@ function basicSQLParser(sql: string, dialect: Dialect): ImportResult {
     tableMap.set(`${schema}.${tableName}`.toLowerCase(), table);
   }
 
-  // Simple FK detection from column references and ALTER TABLE
-  // REFERENCES table(column)
-  const refRegex =
-    /["`]?(\w+)["`]?\s+[a-zA-Z0-9_()]+.*?REFERENCES\s+(?:["`]?(\w+)["`]?\.)?["`]?(\w+)["`]?\s*\(\s*["`]?(\w+)["`]?\s*\)/gi;
+  // ========== 2. Explicit REFERENCES (from columns and ALTER TABLE) ==========
+  function addRelationship(
+    sourceTable: Table,
+    sourceCol: Column,
+    targetTableName: string,
+    targetColName: string
+  ) {
+    const targetTable =
+      tableMap.get(targetTableName.toLowerCase()) ||
+      tableMap.get(`public.${targetTableName.toLowerCase()}`);
 
-  let refMatch;
-  while ((refMatch = refRegex.exec(cleaned)) !== null) {
-    const sourceColName = refMatch[1];
-    const targetSchema = refMatch[2];
-    const targetTableName = refMatch[3];
-    const targetColName = refMatch[4];
+    if (!targetTable) {
+      warnings.push({ message: `Tabela referenciada não encontrada: ${targetTableName}` });
+      return;
+    }
 
-    // Find which table this column belongs to (rough)
-    for (const table of tables) {
-      const col = table.columns.find((c) => c.name === sourceColName);
-      if (col) {
-        col.isForeignKey = true;
-        const targetTable =
-          tableMap.get(targetTableName.toLowerCase()) ||
-          tableMap.get(`${(targetSchema || 'public').toLowerCase()}.${targetTableName.toLowerCase()}`);
+    const targetCol =
+      targetTable.columns.find((c) => c.name.toLowerCase() === targetColName.toLowerCase()) ||
+      targetTable.columns.find((c) => c.isPrimaryKey);
 
-        if (targetTable) {
-          const targetCol = targetTable.columns.find((c) => c.name === targetColName);
-          if (targetCol) {
-            relationships.push({
-              id: uuidv4(),
-              sourceTableId: table.id,
-              sourceColumnId: col.id,
-              targetTableId: targetTable.id,
-              targetColumnId: targetCol.id,
-              cardinality: '1:N',
-            });
-          }
-        } else {
-          warnings.push({
-            message: `Tabela referenciada não encontrada: ${targetTableName}`,
-          });
-        }
-        break;
+    if (!targetCol) {
+      warnings.push({
+        message: `Coluna referenciada não encontrada: ${targetTableName}.${targetColName}`,
+      });
+      return;
+    }
+
+    // Avoid duplicates
+    const exists = relationships.some(
+      (r) =>
+        r.sourceTableId === sourceTable.id &&
+        r.sourceColumnId === sourceCol.id &&
+        r.targetTableId === targetTable.id
+    );
+    if (exists) return;
+
+    sourceCol.isForeignKey = true;
+
+    relationships.push({
+      id: uuidv4(),
+      sourceTableId: sourceTable.id,
+      sourceColumnId: sourceCol.id,
+      targetTableId: targetTable.id,
+      targetColumnId: targetCol.id,
+      cardinality: '1:N',
+    });
+  }
+
+  // From inline _ref stored on columns
+  for (const table of tables) {
+    for (const col of table.columns) {
+      const ref = (col as any)._ref;
+      if (ref) {
+        addRelationship(table, col, ref.targetTable, ref.targetCol);
       }
     }
   }
 
-  // ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY
+  // From pending FKs stored on columns array
+  for (const table of tables) {
+    const pendingFKs = (table.columns as any)._pendingFKs as
+      | { sourceCol: string; targetTable: string; targetCol: string }[]
+      | undefined;
+    if (pendingFKs) {
+      for (const fk of pendingFKs) {
+        const sourceCol = table.columns.find((c) => c.name === fk.sourceCol);
+        if (sourceCol) {
+          addRelationship(table, sourceCol, fk.targetTable, fk.targetCol);
+        }
+      }
+    }
+  }
+
+  // ALTER TABLE ... ADD FOREIGN KEY
   const alterFkRegex =
     /ALTER\s+TABLE\s+(?:["`]?(\w+)["`]?\.)?["`]?(\w+)["`]?\s+ADD\s+(?:CONSTRAINT\s+["`]?\w+["`]?\s+)?FOREIGN\s+KEY\s*\(\s*["`]?(\w+)["`]?\s*\)\s*REFERENCES\s+(?:["`]?(\w+)["`]?\.)?["`]?(\w+)["`]?\s*\(\s*["`]?(\w+)["`]?\s*\)/gi;
 
@@ -330,34 +362,88 @@ function basicSQLParser(sql: string, dialect: Dialect): ImportResult {
     const targetColName = alterMatch[6];
 
     const sourceTable = tableMap.get(sourceTableName.toLowerCase());
-    const targetTable = tableMap.get(targetTableName.toLowerCase());
-
-    if (sourceTable && targetTable) {
+    if (sourceTable) {
       const sourceCol = sourceTable.columns.find((c) => c.name === sourceColName);
-      const targetCol = targetTable.columns.find((c) => c.name === targetColName);
-
-      if (sourceCol && targetCol) {
-        sourceCol.isForeignKey = true;
-        relationships.push({
-          id: uuidv4(),
-          sourceTableId: sourceTable.id,
-          sourceColumnId: sourceCol.id,
-          targetTableId: targetTable.id,
-          targetColumnId: targetCol.id,
-          cardinality: '1:N',
-        });
+      if (sourceCol) {
+        addRelationship(sourceTable, sourceCol, targetTableName, targetColName);
       }
-    } else {
-      warnings.push({
-        message: `Não foi possível resolver FK via ALTER TABLE: ${sourceTableName} -> ${targetTableName}`,
-      });
+    }
+  }
+
+  // ========== 3. Infer from column names ending with _id (very important for real schemas) ==========
+  // Examples: usuario_id → usuarios, produto_id → produtos, vendedor_id → vendedores
+  for (const table of tables) {
+    for (const col of table.columns) {
+      if (col.isPrimaryKey) continue;
+      if (col.isForeignKey) continue; // already handled
+
+      const colName = col.name.toLowerCase();
+      if (!colName.endsWith('_id') && !colName.endsWith('id')) continue;
+
+      // Try to find the referenced table
+      let candidateName = colName.replace(/_id$/, '').replace(/id$/, '');
+      if (!candidateName) continue;
+
+      // Try plural forms common in Portuguese / English
+      const candidates = [
+        candidateName,
+        candidateName + 's',
+        candidateName + 'es',
+        candidateName.replace(/ao$/, 'oes'), // cupom → cupons already handled by +s sometimes
+        candidateName.replace(/m$/, 'ns'), // item → itens? less common
+        candidateName.replace(/l$/, 'is'),
+        // common mappings
+        candidateName === 'usuario' ? 'usuarios' : '',
+        candidateName === 'produto' ? 'produtos' : '',
+        candidateName === 'vendedor' ? 'vendedores' : '',
+        candidateName === 'pedido' ? 'pedidos' : '',
+        candidateName === 'categoria' ? 'categorias' : '',
+        candidateName === 'cupom' ? 'cupons' : '',
+        candidateName === 'endereco' ? 'enderecos_usuario' : '',
+      ].filter(Boolean);
+
+      let targetTable: Table | undefined;
+      for (const cand of candidates) {
+        targetTable = tableMap.get(cand.toLowerCase());
+        if (targetTable) break;
+      }
+
+      // Also try exact match of the base name against any table
+      if (!targetTable) {
+        for (const [name, t] of tableMap) {
+          if (name === candidateName || name.startsWith(candidateName) || candidateName.startsWith(name.replace(/s$/, ''))) {
+            // Prefer exact or close match
+            if (name === candidateName || name === candidateName + 's') {
+              targetTable = t;
+              break;
+            }
+          }
+        }
+      }
+
+      if (targetTable && targetTable.id !== table.id) {
+        const targetCol =
+          targetTable.columns.find((c) => c.isPrimaryKey) ||
+          targetTable.columns.find((c) => c.name.toLowerCase() === 'id');
+
+        if (targetCol) {
+          addRelationship(table, col, targetTable.name, targetCol.name);
+        }
+      }
     }
   }
 
   if (tables.length === 0) {
     warnings.push({
       message:
-        'Parser básico não encontrou CREATE TABLE. Na próxima etapa será usado um parser AST completo (node-sql-parser + suporte Supabase).',
+        'Nenhuma tabela encontrada. Na próxima etapa usaremos um parser AST completo.',
+    });
+  }
+
+  if (relationships.length === 0 && tables.length > 1) {
+    warnings.push({
+      message:
+        'Nenhum relacionamento detectado automaticamente. Verifique se o SQL contém FOREIGN KEY ou REFERENCES.',
     });
   }
 
