@@ -32,7 +32,7 @@ function relationshipToEdge(rel: Relationship): Edge {
     targetHandle: `${rel.targetTableId}-${rel.targetColumnId}-target`,
     type: 'smoothstep',
     animated: false,
-    style: { stroke: '#64748b', strokeWidth: 1.5 },
+    style: { stroke: '#60a5fa', strokeWidth: 2 },
     label: rel.cardinality,
     labelStyle: { fill: '#94a3b8', fontSize: 10 },
     labelBgStyle: { fill: '#1e1e24', fillOpacity: 0.8 },

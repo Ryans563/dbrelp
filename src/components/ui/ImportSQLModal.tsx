@@ -370,65 +370,63 @@ function basicSQLParser(sql: string, dialect: Dialect): ImportResult {
     }
   }
 
-  // ========== 3. Infer from column names ending with _id (very important for real schemas) ==========
-  // Examples: usuario_id → usuarios, produto_id → produtos, vendedor_id → vendedores
+  // ========== 3. Infer from column names ending with _id ==========
+  // Explicit map for this schema + common Portuguese patterns
+  const FK_MAP: Record<string, string> = {
+    usuario_id: 'usuarios',
+    vendedor_id: 'vendedores',
+    produto_id: 'produtos',
+    categoria_id: 'categorias',
+    categoria_pai_id: 'categorias', // self-reference
+    pedido_id: 'pedidos',
+    cupom_id: 'cupons',
+    endereco_id: 'enderecos_usuario',
+    variacao_id: 'produto_variacoes',
+  };
+
   for (const table of tables) {
     for (const col of table.columns) {
       if (col.isPrimaryKey) continue;
-      if (col.isForeignKey) continue; // already handled
 
       const colName = col.name.toLowerCase();
-      if (!colName.endsWith('_id') && !colName.endsWith('id')) continue;
+      if (!colName.endsWith('_id') && colName !== 'id') continue;
 
-      // Try to find the referenced table
-      let candidateName = colName.replace(/_id$/, '').replace(/id$/, '');
-      if (!candidateName) continue;
+      let targetTableName: string | undefined = FK_MAP[colName];
 
-      // Try plural forms common in Portuguese / English
-      const candidates = [
-        candidateName,
-        candidateName + 's',
-        candidateName + 'es',
-        candidateName.replace(/ao$/, 'oes'), // cupom → cupons already handled by +s sometimes
-        candidateName.replace(/m$/, 'ns'), // item → itens? less common
-        candidateName.replace(/l$/, 'is'),
-        // common mappings
-        candidateName === 'usuario' ? 'usuarios' : '',
-        candidateName === 'produto' ? 'produtos' : '',
-        candidateName === 'vendedor' ? 'vendedores' : '',
-        candidateName === 'pedido' ? 'pedidos' : '',
-        candidateName === 'categoria' ? 'categorias' : '',
-        candidateName === 'cupom' ? 'cupons' : '',
-        candidateName === 'endereco' ? 'enderecos_usuario' : '',
-      ].filter(Boolean);
+      if (!targetTableName) {
+        // Generic fallback
+        const base = colName.replace(/_id$/, '');
+        if (!base) continue;
 
-      let targetTable: Table | undefined;
-      for (const cand of candidates) {
-        targetTable = tableMap.get(cand.toLowerCase());
-        if (targetTable) break;
-      }
+        const candidates = [
+          base,
+          base + 's',
+          base + 'es',
+          base.replace(/ao$/, 'oes'),
+          base.replace(/m$/, 'ns'),
+          base.replace(/l$/, 'is'),
+        ];
 
-      // Also try exact match of the base name against any table
-      if (!targetTable) {
-        for (const [name, t] of tableMap) {
-          if (name === candidateName || name.startsWith(candidateName) || candidateName.startsWith(name.replace(/s$/, ''))) {
-            // Prefer exact or close match
-            if (name === candidateName || name === candidateName + 's') {
-              targetTable = t;
-              break;
-            }
+        for (const cand of candidates) {
+          if (tableMap.has(cand)) {
+            targetTableName = cand;
+            break;
           }
         }
       }
 
-      if (targetTable && targetTable.id !== table.id) {
-        const targetCol =
-          targetTable.columns.find((c) => c.isPrimaryKey) ||
-          targetTable.columns.find((c) => c.name.toLowerCase() === 'id');
+      if (!targetTableName) continue;
 
-        if (targetCol) {
-          addRelationship(table, col, targetTable.name, targetCol.name);
-        }
+      const targetTable = tableMap.get(targetTableName);
+      if (!targetTable) continue;
+
+      // Allow self-reference (categoria_pai_id → categorias)
+      const targetCol =
+        targetTable.columns.find((c) => c.isPrimaryKey) ||
+        targetTable.columns.find((c) => c.name.toLowerCase() === 'id');
+
+      if (targetCol) {
+        addRelationship(table, col, targetTable.name, targetCol.name);
       }
     }
   }
